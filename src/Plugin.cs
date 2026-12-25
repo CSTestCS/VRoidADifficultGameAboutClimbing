@@ -12,13 +12,13 @@ using UnityEngine.SceneManagement;
 
 namespace VRoidClimber
 {
-    [BepInPlugin("vroid.climber", "VRoid Climber", "1.1.0")]
+    [BepInPlugin("vroid.climber", "VRoid Climber", "1.1.1")]
     public sealed class Plugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
         internal static ConfigEntry<string> Selected, DotColor, BoneOverrides, ClimberPath, WaterNames;
         internal static ConfigEntry<bool> Enabled, Dots, Reach, AnchorHips, WaterEffects;
-        internal static ConfigEntry<float> DotSize, Scale, DryTime, FloatStrength;
+        internal static ConfigEntry<float> DotSize, Scale, DryTime, FloatStrength, FloatBendLimit;
         internal static ConfigEntry<KeyCode> MenuKey;
         internal static string AvatarFolder, ReportFile;
 
@@ -39,6 +39,7 @@ namespace VRoidClimber
             WaterEffects = Config.Bind("Water", "Enabled", true, "Water makes the avatar wet: darker and shinier materials, heavy hair and cloth that float while under water.");
             DryTime = Config.Bind("Water", "SecondsToDry", 60f, new ConfigDescription("How long it takes to dry completely after leaving the water.", new AcceptableValueRange<float>(5, 300)));
             FloatStrength = Config.Bind("Water", "FloatStrength", 1f, new ConfigDescription("How strongly hair and cloth rise to the surface. 0 = they do not float.", new AcceptableValueRange<float>(0, 3)));
+            FloatBendLimit = Config.Bind("Water", "FloatBendLimit", 180f, new ConfigDescription("How far each link of floating hair and cloth may bend away from its normal shape, in degrees. 180 = no limit. About 15 lets skirts and sleeves billow without turning inside out.", new AcceptableValueRange<float>(0, 180)));
             WaterNames = Config.Bind("Water", "WaterNames", "", "Extra object names to treat as water, separated by commas. The look of each texture is set in '<avatar> - materials.txt' next to the .vrm file.");
             MenuKey = Config.Bind("Controls", "MenuKey", KeyCode.F8, "Opens the avatar menu.");
             ClimberPath = Config.Bind("Advanced", "ClimberPath", "", "Only treat the character whose path contains this text as the climber. See BepInEx/VRoidClimber-report.txt.");
@@ -159,7 +160,7 @@ namespace VRoidClimber
         private void Scan(int skip)
         {
             var report = new StringBuilder();
-            report.AppendLine("VRoid Climber 1.1.0, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
+            report.AppendLine("VRoid Climber 1.1.1, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
             var found = ClimberRig.FindAll(Avatar != null ? Avatar.Root.transform : null, Plugin.BoneOverrides.Value, report);
             if (Plugin.ClimberPath.Value != "") found = found.Where(r => r.Path.Contains(Plugin.ClimberPath.Value)).ToList();
             string text = _climberReport = report.ToString();
@@ -280,7 +281,7 @@ namespace VRoidClimber
                 _water.Clear();
                 SetWetness(0);
             }
-            Avatar.Springs.Update(dt, _water, body, Plugin.DryTime.Value, Plugin.FloatStrength.Value);
+            Avatar.Springs.Update(dt, _water, body, Plugin.DryTime.Value, Plugin.FloatStrength.Value, Plugin.FloatBendLimit.Value);
             foreach (var s in Avatar.Surfaces)
             {
                 s.Update(_water, dt, Plugin.DryTime.Value);
@@ -457,6 +458,8 @@ namespace VRoidClimber
             GUILayout.Space(6);
             Slider(Plugin.DryTime, "Seconds to dry", 5, 300, 1);
             Slider(Plugin.FloatStrength, "Float strength", 0, 3);
+            Slider(Plugin.FloatBendLimit, "Float bend limit", 0, 180, 1);
+            GUILayout.Label("Bend limit: 180 = none. Around 15 keeps skirts and sleeves from turning inside out.");
             GUILayout.Space(6);
             float wet = Avatar != null && Avatar.Surfaces.Count > 0 ? Avatar.Surfaces.Max(s => s.Wetness) : 0;
             GUILayout.Label("Water found in this level: " + _water.Count + "\nWater next to the climber: " + (_water.NearCount > 0 ? "yes" : "no") + "\nWettest part: " + Mathf.RoundToInt(wet * 100) + "%");

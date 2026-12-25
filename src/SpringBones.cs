@@ -108,7 +108,7 @@ namespace VRoidClimber
 
         public void SetWetness(float wet) { foreach (var j in _joints) j.Wet = wet; }
 
-        public void Update(float dt, WaterZones water, float bodyHeight, float dryTime, float floatStrength)
+        public void Update(float dt, WaterZones water, float bodyHeight, float dryTime, float floatStrength, float floatBendLimit)
         {
             float scale = _root.lossyScale.y;
             if (!_started)
@@ -147,8 +147,7 @@ namespace VRoidClimber
                             pull = Vector3.up * (lift * floatStrength * (0.4f + 1.5f * j.Stiffness));
                             stiffness *= 0.35f;
                             drag = Mathf.Max(drag, 0.75f);
-                            // Clothes are sewn on: they billow, but must not turn inside out. Hair may rise link by link.
-                            limit = (j.Surface.Type == "Hair" ? 45 : 14) * Mathf.Deg2Rad;
+                            if (floatBendLimit < 180) limit = Mathf.Max(floatBendLimit, 0.1f) * Mathf.Deg2Rad;
                         }
                         else
                         {

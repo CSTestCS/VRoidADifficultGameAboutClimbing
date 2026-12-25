@@ -29,7 +29,7 @@ Settings (dot colour, menu key, ...) are in `BepInEx/config/vroid.climber.cfg` a
 
 - In water, hair and clothing float up towards the surface. Afterwards they hang heavy, and everything is darker and shinier. It all fades back to normal over 60 seconds. Only the parts that went under get wet.
 - **F8 > Materials**: pick a texture, say what it is made of (cloth, hair, skin, leather, plastic, metal, unaffected) and adjust the dry and wet look. *Preview wet look* shows the result at once.
-- **F8 > Water**: drying time, float strength, *Soak now* / *Dry now* to try it anywhere, and an on/off switch.
+- **F8 > Water**: drying time, float strength, float bend limit (180 = none, about 15 stops skirts and sleeves turning inside out), *Soak now* / *Dry now* to try it anywhere, and an on/off switch.
 
 The same values are in a text file next to your avatar, `VRoid Avatars/<avatar> - materials.txt`, with one block per texture. Save it while the game runs and the change shows immediately.
 
