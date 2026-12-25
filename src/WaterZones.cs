@@ -26,29 +26,78 @@ namespace VRoidClimber
 
             public Component Source => Flat != null ? Flat : Solid != null ? (Component)Solid : Drawn;
 
-            public void Refresh(float bodyHeight)
+            public void Refresh()
             {
                 On = false;
                 if (Flat != null) { On = Flat.enabled && Flat.gameObject.activeInHierarchy; if (On) Box = Flat.bounds; }
                 else if (Solid != null) { On = Solid.enabled && Solid.gameObject.activeInHierarchy; if (On) Box = Solid.bounds; }
                 else if (Drawn != null) { On = Drawn.enabled && Drawn.gameObject.activeInHierarchy; if (On) Box = Drawn.bounds; }
-                if (!On) return;
                 Surface = Box.max.y;
+            }
+
+            /// <summary>Tests the real shape. The bounding box of a pool usually covers its shore as well.</summary>
+            private bool InShape(Vector3 p)
+            {
+                if (Flat != null) return Flat.OverlapPoint(p);
+                if (Solid != null)
+                {
+                    p.z = Mathf.Clamp(p.z, Box.min.z, Box.max.z);
+                    return (Solid.ClosestPoint(p) - p).sqrMagnitude < 1e-7f;
+                }
+                return true;
+            }
+
+            /// <summary>Finds the water level straight above or below the climber. False: no water in this column.</summary>
+            public bool FindSurface(Vector3 at, float bodyHeight)
+            {
+                if (Drawn != null)
+                {
+                    // A plain water sheet has no depth of its own. Stay shallow so caves below a lake remain dry.
+                    if (!Falling && Box.size.y < bodyHeight * 1.5f) Box.min = new Vector3(Box.min.x, Surface - bodyHeight * 1.5f, Box.min.z);
+                    return true;
+                }
+                const int steps = 64;
+                float top = Box.max.y, step = Box.size.y / steps, best = float.MaxValue;
+                bool found = false;
+                foreach (float side in new[] { 0f, -0.25f, 0.25f })
+                {
+                    float x = at.x + side * bodyHeight;
+                    int start = -1;
+                    for (int i = 0; i <= steps; i++)
+                    {
+                        bool inside = i < steps && InShape(new Vector3(x, top - (i + 0.5f) * step, at.z));
+                        if (inside && start < 0) start = i;
+                        if (inside || start < 0) continue;
+                        // One continuous stretch of water: keep the one closest to the climber.
+                        float upper = top - (start + 0.5f) * step, lower = top - (i - 0.5f) * step;
+                        float distance = at.y > upper ? at.y - upper : at.y < lower ? lower - at.y : 0;
+                        if (distance < best)
+                        {
+                            best = distance;
+                            float lo = upper, hi = upper + step;
+                            for (int k = 0; k < 8; k++) { float mid = (lo + hi) / 2; if (InShape(new Vector3(x, mid, at.z))) lo = mid; else hi = mid; }
+                            Surface = lo;
+                            found = true;
+                        }
+                        start = -1;
+                    }
+                    if (found) break;
+                }
+                if (!found) return false;
                 if (Buoyancy != null)
                 {
                     var t = Buoyancy.transform;
-                    float level = t.position.y + Buoyancy.surfaceLevel * t.lossyScale.y;
-                    if (level > Box.min.y && level < Box.max.y) Surface = level;
+                    Surface = Mathf.Min(Surface, t.position.y + Buoyancy.surfaceLevel * t.lossyScale.y);
                 }
-                // A plain water sheet has no depth of its own. Stay shallow so caves below a lake remain dry.
-                if (Drawn != null && !Falling && Box.size.y < bodyHeight * 1.5f) Box.min = new Vector3(Box.min.x, Surface - bodyHeight * 1.5f, Box.min.z);
+                return Surface > Box.min.y;
             }
 
             public bool Contains(Vector3 p, float margin)
             {
                 return p.y <= Surface && p.y >= Box.min.y && p.x >= Box.min.x && p.x <= Box.max.x
                     // 2D physics has no depth; for real 3D shapes the climber must be at that depth.
-                    && (Flat != null || p.z >= Box.min.z - margin && p.z <= Box.max.z + margin);
+                    && (Flat != null || p.z >= Box.min.z - margin && p.z <= Box.max.z + margin)
+                    && InShape(p);
             }
         }
 
@@ -85,11 +134,12 @@ namespace VRoidClimber
 
         private static bool InScene(Component c) => c.gameObject.scene.IsValid();
 
-        public void Scan(string extraNames, Transform[] ignore, StringBuilder report)
+        public void Scan(string extraNames, string notWater, Transform[] ignore, StringBuilder report)
         {
             var extra = (extraNames ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
             int waterLayer = LayerMask.NameToLayer("Water");
-            bool Skip(Component c) => !InScene(c) || ignore.Any(i => i != null && c.transform.IsChildOf(i));
+            var banned = (notWater ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
+            bool Skip(Component c) => !InScene(c) || banned.Contains(c.name, StringComparer.OrdinalIgnoreCase) || ignore.Any(i => i != null && c.transform.IsChildOf(i));
             IEnumerable<string> Names(Component c)
             {
                 yield return c.name;
@@ -138,13 +188,36 @@ namespace VRoidClimber
             {
                 var z = _zones[i];
                 if (z.Source == null) { _zones.RemoveAt(i); continue; }
-                z.Refresh(bodyHeight);
+                z.Refresh();
                 if (!z.On) continue;
                 float r = bodyHeight * 1.5f;
-                if (center.x + r < z.Box.min.x || center.x - r > z.Box.max.x || center.y - r > z.Surface || center.y + r < z.Box.min.y) continue;
+                if (center.x + r < z.Box.min.x || center.x - r > z.Box.max.x || center.y - r > z.Box.max.y || center.y + r < z.Box.min.y - (z.Drawn != null ? r : 0)) continue;
+                if (!z.FindSurface(center, bodyHeight)) continue;
                 if (z.Drawn != null) _near.Add(z); else _near.Insert(0, z); // physics knows better than looks
             }
+            // Trigger areas often reach above the water. What the player sees is where the water ends.
+            foreach (var z in _near)
+            {
+                if (z.Drawn != null || z.Falling) continue;
+                float seen = float.MinValue;
+                foreach (var d in _near)
+                    if (d.Drawn != null && !d.Falling && center.x >= d.Box.min.x && center.x <= d.Box.max.x
+                        && center.z >= d.Box.min.z - bodyHeight * 0.5f && center.z <= d.Box.max.z + bodyHeight * 0.5f
+                        && d.Surface > z.Box.min.y && d.Surface < z.Surface) seen = Mathf.Max(seen, d.Surface);
+                if (seen > float.MinValue) z.Surface = seen;
+            }
         }
+
+        /// <summary>The object that currently wets the given points, or null when all of them are in the air.</summary>
+        public Transform Wetting(IEnumerable<Vector3> points)
+        {
+            foreach (var p in points)
+                foreach (var z in _near)
+                    if (z.Contains(p, _body * 0.5f)) return z.Source.transform;
+            return null;
+        }
+
+        public float SurfaceOf(Transform t) { var z = _near.FirstOrDefault(x => x.Source.transform == t); return z != null ? z.Surface : 0; }
 
         public void Clear() { _near.Clear(); }
 
