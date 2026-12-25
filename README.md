@@ -25,11 +25,33 @@ If you already use BepInEx 5, you only need `BepInEx/plugins/VRoidClimber` from 
 
 Settings (dot colour, menu key, ...) are in `BepInEx/config/vroid.climber.cfg` after the first start.
 
+## Water and materials
+
+- In water, hair and clothing float up towards the surface. Afterwards they hang heavy, and everything is darker and shinier. It all fades back to normal over 60 seconds. Only the parts that went under get wet.
+- **F8 > Materials**: pick a texture, say what it is made of (cloth, hair, skin, leather, plastic, metal, unaffected) and adjust the dry and wet look. *Preview wet look* shows the result at once.
+- **F8 > Water**: drying time, float strength, *Soak now* / *Dry now* to try it anywhere, and an on/off switch.
+
+The same values are in a text file next to your avatar, `VRoid Avatars/<avatar> - materials.txt`, with one block per texture. Save it while the game runs and the change shows immediately.
+
+| Setting | Meaning |
+| --- | --- |
+| `WetRoughness`, `DryRoughness` | 0 mirror smooth, 1 matt |
+| `WetMetallic`, `DryMetallic` | 0 not metal, 1 metal |
+| `WetSpecular`, `DrySpecular` | highlight strength, 0.5 is natural |
+| `WetDarkening` | 0 same colour, 1 black |
+| `WetOpacity`, `DryOpacity` | 1 solid, 0 invisible |
+| `WetGravityMultiplier` | 1 as light as dry, 3 default, up to 10 |
+
+## Update from an older version
+
+Extract the new zip into the game folder and replace the files. Your avatars and settings stay.
+
 ## Problems
 
 - **Nothing changes:** check that `BepInEx/LogOutput.log` exists. If not, the zip was extracted to the wrong folder.
 - **The avatar replaces the wrong character:** F8 > *Wrong character? Try next*.
 - **The climber is not found or a limb is wrong:** `BepInEx/VRoidClimber-report.txt` lists what the mod saw. Bones can be corrected with `BoneOverrides` in the config file.
+- **Water has no effect:** stand in it and click F8 > Water > *Search for water again*. If it still finds nothing, add the water object's name to `WaterNames` in `BepInEx/config/vroid.climber.cfg`. What was found is listed at the end of `BepInEx/VRoidClimber-report.txt`.
 
 ## Uninstall
 

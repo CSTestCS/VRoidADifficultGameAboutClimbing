@@ -15,6 +15,8 @@ namespace VRoidClimber
             public Vector3 Axis, LocalTail, Current, Previous, GravityDir;
             public float Stiffness, Gravity, Drag, Radius;
             public Collider[] Colliders;
+            public Surface Surface; // null: not affected by water
+            public float Wet;
         }
 
         private readonly List<Joint> _joints = new List<Joint>();
@@ -86,7 +88,27 @@ namespace VRoidClimber
 
         public void Reset() { _started = false; }
 
-        public void Update(float dt)
+        /// <summary>Each swinging bone behaves like the material that hangs on it.</summary>
+        public void AssignSurfaces(List<Surface> surfaces)
+        {
+            Surface Of(Transform t)
+            {
+                var best = surfaces.OrderByDescending(s => s.WeightOf(t)).FirstOrDefault();
+                return best != null && best.WeightOf(t) > 0 ? best : null;
+            }
+            foreach (var j in _joints)
+            {
+                // These belong to the body, not to hair or clothing.
+                string name = j.Bone.name.ToLowerInvariant();
+                if (name.Contains("bust") || name.Contains("breast")) continue;
+                foreach (Transform t in j.Bone.GetComponentsInChildren<Transform>(true)) if ((j.Surface = Of(t)) != null) break;
+                for (var t = j.Bone.parent; j.Surface == null && t != null && _joints.Any(x => x.Bone == t); t = t.parent) j.Surface = Of(t);
+            }
+        }
+
+        public void SetWetness(float wet) { foreach (var j in _joints) j.Wet = wet; }
+
+        public void Update(float dt, WaterZones water, float bodyHeight, float dryTime, float floatStrength)
         {
             float scale = _root.lossyScale.y;
             if (!_started)
@@ -100,6 +122,7 @@ namespace VRoidClimber
                 return;
             }
             if (dt <= 0) return;
+            float realDt = dt;
             dt = Mathf.Min(dt, 1f / 30);
             foreach (var j in _joints)
             {
@@ -107,8 +130,37 @@ namespace VRoidClimber
                 var rest = (j.Bone.parent != null ? j.Bone.parent.rotation : Quaternion.identity) * j.Rest;
                 j.Bone.rotation = rest;
                 float length = (j.Bone.TransformPoint(j.LocalTail) - origin).magnitude;
-                var next = j.Current + (j.Current - j.Previous) * (1 - j.Drag)
-                    + (rest * j.Axis * j.Stiffness + j.GravityDir * j.Gravity) * (dt * scale);
+                float stiffness = j.Stiffness, drag = j.Drag, limit = 0;
+                var pull = j.GravityDir * j.Gravity;
+                if (j.Surface != null)
+                {
+                    if (water.Touches(j.Current)) j.Wet = Mathf.MoveTowards(j.Wet, 1, realDt * 2.5f);
+                    else j.Wet = Mathf.MoveTowards(j.Wet, 0, realDt / dryTime);
+                    if (j.Surface.Soft)
+                    {
+                        float band = bodyHeight * 0.04f;
+                        float natural = Mathf.Max(j.Gravity, 0.3f * j.Stiffness, 0.05f);
+                        if (floatStrength > 0 && water.Level(j.Current, band * 2, out float surface))
+                        {
+                            // Rise when below the surface, sink when above it: comes to rest lying on the water.
+                            float lift = Mathf.Clamp((surface - j.Current.y) / band, -1, 1);
+                            pull = Vector3.up * (lift * floatStrength * (0.4f + 1.5f * j.Stiffness));
+                            stiffness *= 0.35f;
+                            drag = Mathf.Max(drag, 0.75f);
+                            // Clothes are sewn on: they billow, but must not turn inside out. Hair may rise link by link.
+                            limit = (j.Surface.Type == "Hair" ? 45 : 14) * Mathf.Deg2Rad;
+                        }
+                        else
+                        {
+                            // Soaked: heavier than dry, and lazier to swing.
+                            float extra = (j.Surface[Prop.WetGravityMultiplier] - 1) * j.Wet;
+                            pull += Vector3.down * (natural * extra);
+                            drag = Mathf.Lerp(drag, Mathf.Max(drag, 0.6f), j.Wet * Mathf.Clamp01(extra));
+                        }
+                    }
+                }
+                var next = j.Current + (j.Current - j.Previous) * (1 - drag)
+                    + (rest * j.Axis * stiffness + pull) * (dt * scale);
                 next = origin + (next - origin).normalized * length;
                 foreach (var c in j.Colliders)
                 {
@@ -125,6 +177,7 @@ namespace VRoidClimber
                     next = p + away.normalized * r;
                     next = origin + (next - origin).normalized * length;
                 }
+                if (limit > 0) next = origin + Vector3.RotateTowards(rest * j.Axis, (next - origin).normalized, limit, 0) * length;
                 if (float.IsNaN(next.x) || (next - origin).sqrMagnitude < 1e-12f) { j.Current = j.Previous = j.Bone.TransformPoint(j.LocalTail); continue; }
                 j.Previous = j.Current;
                 j.Current = next;

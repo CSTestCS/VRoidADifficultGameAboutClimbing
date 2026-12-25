@@ -20,6 +20,10 @@ namespace VRoidClimber
         public float Height;
         public SpringBones Springs;
         public Constraints Constraints;
+        /// <summary>One entry per texture.</summary>
+        public readonly List<Surface> Surfaces = new List<Surface>();
+        public string MaterialFile;
+        private DateTime _materialStamp;
         public readonly List<Renderer> Renderers = new List<Renderer>();
 
         private readonly List<UnityEngine.Object> _owned = new List<UnityEngine.Object>();
@@ -38,6 +42,7 @@ namespace VRoidClimber
             var a = new Avatar { Name = Path.GetFileNameWithoutExtension(path) };
             try
             {
+                a.MaterialFile = Path.ChangeExtension(path, null) + " - materials.txt";
                 a.Build(path, newMaterial, log);
                 return a;
             }
@@ -78,7 +83,10 @@ namespace VRoidClimber
                     if (b.Value == t) Order.Add(b.Key);
 
             BuildMeshes(vrm0, vrm1, newMaterial, log);
+            foreach (var s in Surfaces) s.FinishWeights();
+            ReloadMaterials();
             Springs = SpringBones.Create(_g, _nodes, Root.transform);
+            Springs.AssignSurfaces(Surfaces);
             Constraints = Constraints.Create(_g, _nodes);
             foreach (var t in _textures) if (t != null) t.Apply(true, true);
         }
@@ -199,6 +207,7 @@ namespace VRoidClimber
         private sealed class Look
         {
             public Material Material;
+            public Surface Surface;
             public int TextureIndex;
             public bool Cut, DoubleSided;
             public int Cutoff = 128;
@@ -247,7 +256,50 @@ namespace VRoidClimber
             look.Material.name = name;
             _owned.Add(look.Material);
             Shading.Apply(look.Material, Texture(look.TextureIndex), color);
+
+            look.Surface = look.TextureIndex >= 0 ? Surfaces.FirstOrDefault(s => s.TextureIndex == look.TextureIndex) : null;
+            if (look.Surface == null)
+            {
+                string key = FriendlyName(name, index);
+                for (int n = 2; Surfaces.Any(s => s.Key.Equals(key, StringComparison.OrdinalIgnoreCase)); n++) key = FriendlyName(name, index) + " " + n;
+                look.Surface = new Surface { Key = key, TextureIndex = look.TextureIndex, DefaultType = Surface.Guess(name) };
+                look.Surface.ResetAll();
+                Surfaces.Add(look.Surface);
+            }
+            look.Surface.Looks.Add(new MaterialLook(look.Material, color, Texture(look.TextureIndex)));
             return look;
+        }
+
+        /// <summary>"N00_006_01_Shoes_01_CLOTH (Instance)" becomes "Shoes_01_CLOTH".</summary>
+        private static string FriendlyName(string name, int index)
+        {
+            name = System.Text.RegularExpressions.Regex.Replace(name.Replace("(Instance)", ""), @"^[A-Z]\d+_\d+_(\d+_)?", "");
+            name = name.Replace('[', '(').Replace(']', ')').Trim();
+            return name.Length > 0 ? name : "Material " + index;
+        }
+
+        /// <summary>Reads the player's material settings, or writes the file with defaults the first time.</summary>
+        private void ReloadMaterials()
+        {
+            try
+            {
+                if (File.Exists(MaterialFile)) Surface.Load(MaterialFile, Surfaces, m => Plugin.Log.LogWarning(Path.GetFileName(MaterialFile) + ": " + m));
+                else Surface.Save(MaterialFile, Surfaces);
+                _materialStamp = File.GetLastWriteTimeUtc(MaterialFile);
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("Material settings: " + e.Message); }
+        }
+
+        public void SaveMaterials()
+        {
+            try { Surface.Save(MaterialFile, Surfaces); _materialStamp = File.GetLastWriteTimeUtc(MaterialFile); }
+            catch (Exception e) { Plugin.Log.LogWarning("Material settings: " + e.Message); }
+        }
+
+        /// <summary>Picks up edits made in a text editor while the game runs.</summary>
+        public void CheckMaterialFile()
+        {
+            if (File.Exists(MaterialFile) && File.GetLastWriteTimeUtc(MaterialFile) != _materialStamp) ReloadMaterials();
         }
 
         private void BuildMeshes(Json vrm0, Json vrm1, Func<Material> newMaterial, Action<string> log)
@@ -296,6 +348,12 @@ namespace VRoidClimber
                         if (cutter != null && cutter.HasHoles(looks[mat].Cutoff)) tris = cutter.Cut(data, tris, looks[mat].Cutoff);
                     }
                     if (looks[mat].DoubleSided) AddBackFaces(data, tris);
+                    foreach (int v in tris)
+                    {
+                        var bw = data.Weight[v];
+                        looks[mat].Surface.AddWeight(bones[bw.boneIndex0], bw.weight0);
+                        if (bw.weight1 > 0) looks[mat].Surface.AddWeight(bones[bw.boneIndex1], bw.weight1);
+                    }
                     int existing = parts.FindIndex(x => x.Key == mat);
                     if (existing >= 0) parts[existing].Value.AddRange(tris);
                     else if (tris.Count > 0) parts.Add(new KeyValuePair<int, List<int>>(mat, tris));
