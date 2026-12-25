@@ -266,7 +266,7 @@ namespace VRoidClimber
                 look.Surface.ResetAll();
                 Surfaces.Add(look.Surface);
             }
-            look.Surface.Looks.Add(new MaterialLook(look.Material, color, Texture(look.TextureIndex)));
+            look.Surface.Looks.Add(new MaterialLook(look.Material, color, Texture(look.TextureIndex), index));
             return look;
         }
 
@@ -279,7 +279,7 @@ namespace VRoidClimber
         }
 
         /// <summary>Reads the player's material settings, or writes the file with defaults the first time.</summary>
-        private void ReloadMaterials()
+        public void ReloadMaterials()
         {
             try
             {

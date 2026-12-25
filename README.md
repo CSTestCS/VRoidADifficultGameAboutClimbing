@@ -28,10 +28,14 @@ Settings (dot colour, menu key, ...) are in `BepInEx/config/vroid.climber.cfg` a
 ## Water and materials
 
 - In water, hair and clothing float up towards the surface. Afterwards they hang heavy, and everything is darker and shinier. It all fades back to normal over 60 seconds. Only the parts that went under get wet.
-- **F8 > Materials**: pick a texture, say what it is made of (cloth, hair, skin, leather, plastic, metal, unaffected) and adjust the dry and wet look. *Preview wet look* shows the result at once.
+- **F8 > Materials**: pick a part of the avatar and say what it is made of.
+  - **All Cloth** (or whatever the part is made of) changes the material itself. Everything made of it follows, on all your avatars.
+  - **Only this part** makes an exception for one part. *Save into Cloth* turns that exception into the material.
+  - *Save as new* keeps the look as a material of your own, ready for other parts.
+  - *Preview wet look* shows the wet values at once. Changes are saved when you close the menu.
 - **F8 > Water**: drying time, float strength, float bend limit (180 = none, about 15 stops skirts and sleeves turning inside out), *Soak now* / *Dry now* to try it anywhere, and an on/off switch.
 
-The same values are in a text file next to your avatar, `VRoid Avatars/<avatar> - materials.txt`, with one block per texture. Save it while the game runs and the change shows immediately.
+The same values are in two text files: `VRoid Avatars/Materials.txt` for the materials and `VRoid Avatars/<avatar> - materials.txt` for the parts of one avatar. Save a file while the game runs and the change shows immediately.
 
 | Setting | Meaning |
 | --- | --- |
@@ -41,6 +45,23 @@ The same values are in a text file next to your avatar, `VRoid Avatars/<avatar> 
 | `WetDarkening` | 0 same colour, 1 black |
 | `WetOpacity`, `DryOpacity` | 1 solid, 0 invisible |
 | `WetGravityMultiplier` | 1 as light as dry, 3 default, up to 10 |
+
+## Voice
+
+**F8 > Voice** replaces the climber's effort sounds. Click a voice to hear it; volume and pitch can be adjusted.
+
+| Voice | Performer | Licence |
+| --- | --- | --- |
+| Bright, Clear, Tomboy | [Cici Fyre](https://opengameart.org/content/female-rpg-voice-starter-pack) | CC0 |
+| Hard Worker | [PlumpDev](https://opengameart.org/content/female-gruntwork-1) | CC BY-SA 4.0 |
+| Fighter | AuraVoice ([1](https://opengameart.org/content/female-hurt-grunts-groans), [2](https://opengameart.org/content/female-exasperated-yell)) | CC0 |
+| Warrior | Sky Rae ([1](https://opengameart.org/content/female-warrior-grunts), [2](https://opengameart.org/content/dying-voices-female-rpg)) | CC BY 3.0, CC0 |
+
+The recordings were cut, trimmed and matched in loudness. Details are in each folder's `credits.txt`.
+
+The list at the bottom shows the sounds the game just played. If a grunt was not replaced, or something else was, click the button next to it until it is right. This is remembered.
+
+**Your own voice:** make a folder in `VRoid Voices` and put `.wav` files in it, named `effort_01.wav`, `strain_01.wav`, `pain_01.wav`, `fall_01.wav` or `relief_01.wav`. Only `effort` is needed.
 
 ## Update from an older version
 
@@ -57,7 +78,7 @@ Extract the new zip into the game folder and replace the files. Your avatars and
 
 ## Uninstall
 
-Delete `winhttp.dll`, `doorstop_config.ini`, `.doorstop_version`, `BepInEx` and `VRoid Avatars` from the game folder.
+Delete `winhttp.dll`, `doorstop_config.ini`, `.doorstop_version`, `BepInEx`, `VRoid Avatars` and `VRoid Voices` from the game folder.
 
 ## Building from source
 

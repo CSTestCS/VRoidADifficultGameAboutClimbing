@@ -14,20 +14,7 @@ namespace VRoidClimber
     /// <summary>One texture of the avatar with its material behaviour.</summary>
     internal sealed class Surface
     {
-        public static readonly string[] Types = { "Cloth", "Hair", "Skin", "Leather", "Plastic", "Metal", "Unaffected" };
         public static readonly int PropCount = Enum.GetValues(typeof(Prop)).Length;
-
-        //                                                          dry: rough metal spec opac | wet: rough metal spec dark opac gravity
-        private static readonly Dictionary<string, float[]> Presets = new Dictionary<string, float[]>
-        {
-            { "Cloth",      new[] { 1f, 0f, 0f, 1f,         0.5f, 0f, 0.5f, 0.4f, 1f, 3f } },
-            { "Hair",       new[] { 1f, 0f, 0f, 1f,         0.25f, 0f, 0.65f, 0.4f, 1f, 3f } },
-            { "Skin",       new[] { 1f, 0f, 0f, 1f,         0.3f, 0f, 0.55f, 0.08f, 1f, 1f } },
-            { "Leather",    new[] { 0.7f, 0f, 0.4f, 1f,     0.2f, 0f, 0.6f, 0.2f, 1f, 1.5f } },
-            { "Plastic",    new[] { 0.4f, 0f, 0.5f, 1f,     0.1f, 0f, 0.6f, 0.05f, 1f, 1f } },
-            { "Metal",      new[] { 0.35f, 0.9f, 0.5f, 1f,  0.1f, 0.9f, 0.6f, 0.05f, 1f, 1f } },
-            { "Unaffected", new[] { 1f, 0f, 0f, 1f,         1f, 0f, 0f, 0f, 1f, 1f } },
-        };
 
         public static float Max(Prop p) => p == Prop.WetGravityMultiplier ? 10 : 1;
 
@@ -44,9 +31,13 @@ namespace VRoidClimber
         public KeyValuePair<Transform, float>[] Samples = new KeyValuePair<Transform, float>[0];
         private readonly Dictionary<Transform, float> _weights = new Dictionary<Transform, float>();
         private float _shown = -1;
+        private int _version;
 
-        public float this[Prop p] => _own[(int)p] ?? Presets[Type][(int)p];
-        public float Default(Prop p) => Presets[Type][(int)p];
+        public MaterialDef Material => MaterialLibrary.Get(Type);
+        public float this[Prop p] => _own[(int)p] ?? Default(p);
+        public float Default(Prop p) => Material.Values[(int)p];
+        public int OwnCount => _own.Count(x => x.HasValue);
+        public void ClearOwn() { for (int i = 0; i < PropCount; i++) _own[i] = null; _shown = -1; }
         public bool IsOwn(Prop p) => _own[(int)p].HasValue;
         public void Set(Prop p, float? v)
         {
@@ -57,7 +48,7 @@ namespace VRoidClimber
         public void ResetAll() { Type = DefaultType; for (int i = 0; i < PropCount; i++) _own[i] = null; _shown = -1; }
 
         /// <summary>Only soft, soaking things float and hang heavy.</summary>
-        public bool Soft => Type == "Cloth" || Type == "Hair" || Type == "Leather";
+        public bool Soft => Material.Soaks;
 
         public static string Guess(string material)
         {
@@ -97,8 +88,13 @@ namespace VRoidClimber
             else Wetness = Mathf.MoveTowards(Wetness, 0, dt / dryTime);
         }
 
-        public void Show(bool forceWet)
+        public bool SeeThrough => Looks.Any(l => l.SeeThrough);
+
+        /// <param name="early">Draw see-through parts together with the solid things, see Shading.EarlyQueue.</param>
+        public void Show(bool forceWet, bool early)
         {
+            foreach (var l in Looks) l.SetEarly(early);
+            if (_version != MaterialLibrary.Version) { _version = MaterialLibrary.Version; _shown = -1; }
             float w = forceWet ? 1 : Wetness;
             if (_shown >= 0 && Mathf.Abs(w - _shown) < 0.002f && (w > 0 || _shown == 0)) return;
             _shown = w;
@@ -112,25 +108,39 @@ namespace VRoidClimber
 
         // ---------------------------------------------------------------- settings file
 
-        private static string Number(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+        internal static readonly string[] Help =
+        {
+            "# Roughness   0 = mirror smooth, 1 = matt",
+            "# Metallic    0 = not metal, 1 = metal",
+            "# Specular    0 = no highlight, 0.5 = natural, 1 = strongest highlight",
+            "# Darkening   0 = same colour when wet, 1 = black when wet",
+            "# Opacity     1 = solid, 0 = invisible",
+            "# WetGravityMultiplier   1 = as light as dry, 3 = clearly heavier, up to 10",
+        };
+
+        internal static bool TryProp(string name, out Prop p)
+        {
+            foreach (Prop x in Enum.GetValues(typeof(Prop))) if (x.ToString().Equals(name, StringComparison.OrdinalIgnoreCase)) { p = x; return true; }
+            p = 0;
+            return false;
+        }
+
+        internal static bool TryNumber(string s, out float v) => float.TryParse(s.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out v);
+
+        internal static string Number(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
 
         public static void Save(string path, IEnumerable<Surface> surfaces)
         {
             var b = new StringBuilder();
             void Line(string s) { b.Append(s).Append("\r\n"); }
-            Line("# Materials of this avatar, one block per texture.");
+            Line("# The parts of this avatar, one block per texture. The materials themselves are in Materials.txt.");
             Line("# Save this file while the game runs and the change shows at once. The F8 menu edits the same values.");
             Line("#");
-            Line("# Type        " + string.Join(", ", Types) + ".");
-            Line("#             Decides the defaults and the behaviour: cloth, hair and leather soak up water, get heavy and float.");
-            Line("# auto        Use the default of the type (shown in brackets). Replace it with your own number.");
+            Line("# Type        " + string.Join(", ", MaterialLibrary.All.Select(d => d.Name).ToArray()) + ", or one of your own from Materials.txt.");
+            Line("#             Decides the look and the behaviour of the part.");
+            Line("# auto        Follow the material (its value is in brackets). Replace it with a number to change this part only.");
             Line("#");
-            Line("# Roughness   0 = mirror smooth, 1 = matt");
-            Line("# Metallic    0 = not metal, 1 = metal");
-            Line("# Specular    0 = no highlight, 0.5 = natural, 1 = strongest highlight");
-            Line("# Darkening   0 = same colour when wet, 1 = black when wet");
-            Line("# Opacity     1 = solid, 0 = invisible");
-            Line("# WetGravityMultiplier   1 = as light as dry, 3 = clearly heavier, up to 10");
+            foreach (string h in Help) Line(h);
             foreach (var s in surfaces)
             {
                 Line(""); Line("[" + s.Key + "]"); Line("Type = " + s.Type);
@@ -164,14 +174,13 @@ namespace VRoidClimber
                 string name = line.Substring(0, eq).Trim(), value = line.Substring(eq + 1).Trim();
                 if (name.Equals("Type", StringComparison.OrdinalIgnoreCase))
                 {
-                    string type = Types.FirstOrDefault(t => t.Equals(value, StringComparison.OrdinalIgnoreCase));
-                    if (type != null) current.SetType(type); else warn("Line " + number + ": unknown type '" + value + "'.");
+                    var type = MaterialLibrary.Find(value);
+                    if (type != null) current.SetType(type.Name); else warn("Line " + number + ": there is no material called '" + value + "'.");
                     continue;
                 }
-                var prop = Enum.GetValues(typeof(Prop)).Cast<Prop>().Where(p => p.ToString().Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (prop.Count == 0) { warn("Line " + number + ": unknown setting '" + name + "'."); continue; }
+                if (!TryProp(name, out var prop)) { warn("Line " + number + ": unknown setting '" + name + "'."); continue; }
                 if (value.StartsWith("auto", StringComparison.OrdinalIgnoreCase)) continue;
-                if (float.TryParse(value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) current.Set(prop[0], v);
+                if (TryNumber(value, out float v)) current.Set(prop, v);
                 else warn("Line " + number + ": '" + value + "' is not a number.");
             }
         }
@@ -184,27 +193,47 @@ namespace VRoidClimber
         private readonly Color _base;
         private readonly Shader _solid;
         private readonly Texture _texture;
-        private bool _seeThrough;
+        /// <summary>Exporters list the inner layers first: skin, then underwear, then what is worn over it.</summary>
+        private readonly int _order;
+        private RenderingPath _path;
+        private bool _seeThrough, _early;
+        public bool SeeThrough => _seeThrough;
 
-        public MaterialLook(Material m, Color color, Texture texture)
+        public MaterialLook(Material m, Color color, Texture texture, int order)
         {
-            _m = m; _base = color; _solid = m.shader; _texture = texture;
+            _m = m; _base = color; _solid = m.shader; _texture = texture; _order = order;
         }
 
         public void Show(float bright, float rough, float metal, float spec, float opacity)
         {
             bool seeThrough = opacity < 0.995f;
-            if (seeThrough != _seeThrough)
+            if (seeThrough != _seeThrough || _redo)
             {
                 _seeThrough = seeThrough;
-                if (seeThrough) Shading.MakeTransparent(_m);
-                else Shading.MakeSolid(_m, _solid);
+                _redo = false;
+                _path = Shading.Path;
+                Shading.MakeSolid(_m, _solid);
+                bool early = false;
+                if (seeThrough) early = Shading.MakeTransparent(_m, _early);
                 Shading.Apply(_m, _texture, _base);
-                _m.renderQueue = seeThrough ? 3000 : -1;
+                _m.renderQueue = !seeThrough ? -1 : early ? Shading.EarlyQueue + Mathf.Min(_order, Shading.EarlySteps) : 3000;
             }
             var c = _base * bright;
             c.a = opacity;
             Shading.SetSurface(_m, c, 1 - rough, metal, spec);
+            _last = new[] { bright, rough, metal, spec, opacity };
+        }
+
+        private bool _redo;
+        private float[] _last;
+
+        public void SetEarly(bool early)
+        {
+            if (early == _early && !(early && _seeThrough && _path != Shading.Path)) return;
+            _early = early;
+            if (!_seeThrough || _last == null) return;
+            _redo = true;
+            Show(_last[0], _last[1], _last[2], _last[3], _last[4]);
         }
     }
 }

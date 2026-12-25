@@ -12,13 +12,13 @@ using UnityEngine.SceneManagement;
 
 namespace VRoidClimber
 {
-    [BepInPlugin("vroid.climber", "VRoid Climber", "1.1.3")]
+    [BepInPlugin("vroid.climber", "VRoid Climber", "1.2.0")]
     public sealed class Plugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
-        internal static ConfigEntry<string> Selected, DotColor, BoneOverrides, ClimberPath, WaterNames, NotWater, WaterLines;
+        internal static ConfigEntry<string> Selected, DotColor, BoneOverrides, ClimberPath, WaterNames, NotWater, WaterLines, VoicePack, VoiceSounds;
         internal static ConfigEntry<bool> Enabled, Dots, Reach, AnchorHips, WaterEffects;
-        internal static ConfigEntry<float> DotSize, Scale, DryTime, FloatStrength, FloatBendLimit;
+        internal static ConfigEntry<float> DotSize, Scale, DryTime, FloatStrength, FloatBendLimit, VoiceVolume, VoicePitch;
         internal static ConfigEntry<KeyCode> MenuKey;
         internal static string AvatarFolder, ReportFile;
 
@@ -43,11 +43,18 @@ namespace VRoidClimber
             WaterNames = Config.Bind("Water", "WaterNames", "", "Extra object names to treat as water, separated by commas. The look of each texture is set in '<avatar> - materials.txt' next to the .vrm file.");
             NotWater = Config.Bind("Water", "NotWater", "", "Object names that are not water although they look like it, separated by commas. The button in F8 > Water adds them here.");
             WaterLines = Config.Bind("Water", "WaterlineOffsets", "", "Corrections of the water level per water object, as a share of the climber's height, e.g. Lake=-0.25. Set with the slider in F8 > Water.");
+            VoicePack = Config.Bind("Voice", "Pack", "", "The folder in 'VRoid Voices' that replaces the climber's effort sounds. Empty: the game's own voice.");
+            VoiceVolume = Config.Bind("Voice", "Volume", 1f, new ConfigDescription("How loud the voice pack is.", new AcceptableValueRange<float>(0.1f, 3f)));
+            VoicePitch = Config.Bind("Voice", "Pitch", 1f, new ConfigDescription("Higher or deeper voice.", new AcceptableValueRange<float>(0.7f, 1.4f)));
+            VoiceSounds = Config.Bind("Voice", "Sounds", "", "What each sound of the game is: NotVoice, Effort, Strain, Pain, Fall, Relief or Mute, e.g. grunt=Effort; wind=NotVoice. Set in F8 > Voice.");
             MenuKey = Config.Bind("Controls", "MenuKey", KeyCode.F8, "Opens the avatar menu.");
             ClimberPath = Config.Bind("Advanced", "ClimberPath", "", "Only treat the character whose path contains this text as the climber. See BepInEx/VRoidClimber-report.txt.");
             BoneOverrides = Config.Bind("Advanced", "BoneOverrides", "", "Fix wrongly detected bones, e.g. leftHand=Bone.012;head=Bone.005");
 
             Directory.CreateDirectory(AvatarFolder);
+            MaterialLibrary.Open(Path.Combine(AvatarFolder, "Materials.txt"));
+            try { Voices.Install(); }
+            catch (Exception e) { Voices.Problem = "Voices are not available: " + e.Message; Log.LogError(e); }
             SceneManager.sceneLoaded += (s, m) => Runtime.SceneChanged();
             Runtime.Ensure();
             Logger.LogInfo("Ready. Avatars go in: " + AvatarFolder);
@@ -71,13 +78,18 @@ namespace VRoidClimber
         private float _timeScale;
         private int _choice, _errors;
         private Vector2 _scroll;
+        private bool _voicesWork = true;
         private readonly WaterZones _water = new WaterZones();
         private Transform _wettedBy;
-        private bool _waterDirty = true, _previewWet, _materialsChanged;
+        private bool _waterDirty = true, _previewWet, _materialsChanged, _libraryChanged;
+        private Sky _sky;
         private string _climberReport = "";
-        private int _tab, _material;
+        private int _tab, _material, _scope, _soundsReported;
+        private string _newName = "", _note = "", _waterReport = "";
+        private Vector2 _typeScroll, _voiceScroll;
         private Vector2 _materialScroll;
-        private const float WindowWidth = 480, WindowHeight = 680;
+        private const float WindowWidth = 480;
+        private float _height = 680;
         private List<string> _files = new List<string>();
 
         public static void Ensure()
@@ -129,6 +141,9 @@ namespace VRoidClimber
         {
             useGUILayout = _menu;
             if (_menu) { Cursor.lockState = CursorLockMode.None; Cursor.visible = true; }
+            if (_voicesWork)
+                try { Voices.Tick(); }
+                catch (Exception e) { _voicesWork = false; Voices.Problem = "Voices are not available: " + e.Message; Plugin.Log.LogError(e); }
             if (Time.unscaledTime < _nextScan) return;
             _nextScan = Time.unscaledTime + 0.5f;
             try { Tick(); }
@@ -139,6 +154,8 @@ namespace VRoidClimber
         private void Tick()
         {
             if (Rig != null && (!Rig.Alive || !Rig.Active)) Release();
+            if (_soundsReported != Voices.NewSounds) { _soundsReported = Voices.NewSounds; WriteReport(); }
+            if (!_libraryChanged && MaterialLibrary.Check() && Avatar != null && !_materialsChanged) Avatar.ReloadMaterials();
             if (Rig == null) Scan(0);
             if (Rig == null) return;
             if (_waterDirty) ScanWater();
@@ -163,14 +180,14 @@ namespace VRoidClimber
         private void Scan(int skip)
         {
             var report = new StringBuilder();
-            report.AppendLine("VRoid Climber 1.1.3, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
+            report.AppendLine("VRoid Climber 1.2.0, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
             var found = ClimberRig.FindAll(Avatar != null ? Avatar.Root.transform : null, Plugin.BoneOverrides.Value, report);
             if (Plugin.ClimberPath.Value != "") found = found.Where(r => r.Path.Contains(Plugin.ClimberPath.Value)).ToList();
             string text = _climberReport = report.ToString();
             if (text != _lastReport && text.Contains("Character:"))
             {
                 _lastReport = text;
-                try { File.WriteAllText(Plugin.ReportFile, text); } catch (Exception e) { Plugin.Log.LogWarning(e.Message); }
+                WriteReport();
             }
             if (found.Count == 0) return;
             _choice = skip % found.Count;
@@ -186,7 +203,13 @@ namespace VRoidClimber
             var report = new StringBuilder();
             _water.Scan(Plugin.WaterNames.Value, Plugin.NotWater.Value, new[] { Rig.Armature, transform, Avatar != null ? Avatar.Root.transform : null }, report);
             Plugin.Log.LogInfo("Water areas in this level: " + _water.Count);
-            try { File.WriteAllText(Plugin.ReportFile, _climberReport + report); } catch (Exception e) { Plugin.Log.LogWarning(e.Message); }
+            _waterReport = report.ToString();
+            WriteReport();
+        }
+
+        private void WriteReport()
+        {
+            try { File.WriteAllText(Plugin.ReportFile, _climberReport + _waterReport + Voices.Report()); } catch (Exception e) { Plugin.Log.LogWarning(e.Message); }
         }
 
         private void Release()
@@ -294,11 +317,16 @@ namespace VRoidClimber
                 _wettedBy = by;
             }
             Avatar.Springs.Update(dt, _water, body, Plugin.DryTime.Value, Plugin.FloatStrength.Value, Plugin.FloatBendLimit.Value);
+            var cam = Camera.main;
+            if (cam == null && Camera.allCamerasCount > 0) cam = Camera.allCameras[0];
+            if (cam != null) Shading.Path = cam.actualRenderingPath;
             foreach (var s in Avatar.Surfaces)
             {
                 s.Update(_water, dt, Plugin.DryTime.Value);
-                s.Show(_previewWet && _menu && _tab == 1);
+                s.Show(_previewWet && _menu && _tab == 1, _water.NearCount > 0);
             }
+            if (_sky == null) _sky = new Sky(transform);
+            _sky.Show(_water.NearCount > 0 && Avatar.Surfaces.Any(s => s.SeeThrough), cam, Avatar.Renderers.Select(x => x.gameObject.layer).FirstOrDefault());
         }
 
         private void PlaceDots()
@@ -318,7 +346,11 @@ namespace VRoidClimber
             _dots[1].Show(Rig.GrabPoint("right"), size, cam);
         }
 
-        private void HideDots() { foreach (var d in _dots) if (d != null) d.Hide(); }
+        private void HideDots()
+        {
+            foreach (var d in _dots) if (d != null) d.Hide();
+            if (_sky != null && !Showing) _sky.Hide();
+        }
 
         // ---------------------------------------------------------------- menu
 
@@ -343,6 +375,8 @@ namespace VRoidClimber
 
         private void FinishMaterialEdits()
         {
+            if (_libraryChanged) MaterialLibrary.Save();
+            _libraryChanged = false;
             if (_materialsChanged && Avatar != null) Avatar.SaveMaterials();
             _materialsChanged = false;
         }
@@ -370,20 +404,22 @@ namespace VRoidClimber
                     GUI.Box(new Rect((w - tw) / 2, 20, tw, style.CalcHeight(new GUIContent(_toast), tw) + 14), _toast, style);
                 }
             }
+            _height = Mathf.Min(760, h - 12);
             if (_menu && _tab == 2) DrawWaterline(ui);
-            if (_menu && useGUILayout) GUI.Window(0x56524D, new Rect(_tab >= 1 ? 12 : (w - WindowWidth) / 2, Mathf.Max(6, (h - WindowHeight) / 2), WindowWidth, WindowHeight), Window, "VRoid Climber");
+            if (_menu && useGUILayout) GUI.Window(0x56524D, new Rect(_tab >= 1 ? 12 : (w - WindowWidth) / 2, Mathf.Max(6, (h - _height) / 2), WindowWidth, _height), Window, "VRoid Climber");
         }
 
-        private static readonly string[] Tabs = { "Avatar", "Materials", "Water" };
+        private static readonly string[] Tabs = { "Avatar", "Materials", "Water", "Voice" };
 
         private void Window(int id)
         {
-            GUI.Box(new Rect(0, 0, WindowWidth, WindowHeight), GUIContent.none);
+            GUI.Box(new Rect(0, 0, WindowWidth, _height), GUIContent.none);
             _tab = GUILayout.Toolbar(_tab, Tabs, GUILayout.Height(28));
             GUILayout.Space(4);
             if (_tab == 0) AvatarTab();
             else if (_tab == 1) MaterialsTab();
-            else WaterTab();
+            else if (_tab == 2) WaterTab();
+            else VoiceTab();
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close (" + Plugin.MenuKey.Value + ")", GUILayout.Height(28))) CloseMenu();
         }
@@ -437,50 +473,150 @@ namespace VRoidClimber
         private void MaterialsTab()
         {
             if (Avatar == null) { GUILayout.Label("Choose an avatar first."); return; }
-            GUILayout.Label("Pick a texture:");
-            _materialScroll = GUILayout.BeginScrollView(_materialScroll, GUILayout.Height(140));
+            GUILayout.Label("Pick a part:");
+            _materialScroll = GUILayout.BeginScrollView(_materialScroll, GUILayout.Height(112));
             _material = Mathf.Clamp(_material, 0, Avatar.Surfaces.Count - 1);
             for (int i = 0; i < Avatar.Surfaces.Count; i++)
             {
                 var x = Avatar.Surfaces[i];
-                if (GUILayout.Button((i == _material ? "\u25BA  " : "") + x.Key + "   (" + x.Type + ")")) _material = i;
+                if (GUILayout.Button((i == _material ? "\u25BA  " : "") + x.Key + "   (" + x.Type + (x.OwnCount > 0 ? ", changed" : "") + ")")) { _material = i; _note = ""; }
             }
             GUILayout.EndScrollView();
 
             var s = Avatar.Surfaces[_material];
             GUILayout.Label("What is it made of?");
-            int type = Array.IndexOf(Surface.Types, s.Type);
-            int picked = GUILayout.SelectionGrid(type, Surface.Types, 4);
-            if (picked != type) { s.SetType(Surface.Types[picked]); _materialsChanged = true; }
+            var names = MaterialLibrary.All.Select(d => d.Name).ToArray();
+            int type = MaterialLibrary.All.IndexOf(s.Material);
+            _typeScroll = GUILayout.BeginScrollView(_typeScroll, GUILayout.Height(64));
+            int picked = GUILayout.SelectionGrid(type, names, 4);
+            GUILayout.EndScrollView();
+            if (picked != type && picked >= 0) { s.SetType(names[picked]); _materialsChanged = true; _note = ""; }
+
+            var def = s.Material;
+            GUILayout.Label("Change:");
+            _scope = GUILayout.Toolbar(_scope, new[] { "All " + def.Name, "Only this part" }, GUILayout.Height(26));
+            bool all = _scope == 0;
 
             GUILayout.BeginHorizontal();
             GUILayout.BeginVertical(GUILayout.Width(225));
             GUILayout.Label("DRY");
-            foreach (Prop p in new[] { Prop.DryRoughness, Prop.DryMetallic, Prop.DrySpecular, Prop.DryOpacity }) MaterialSlider(s, p);
+            foreach (Prop p in new[] { Prop.DryRoughness, Prop.DryMetallic, Prop.DrySpecular, Prop.DryOpacity }) MaterialSlider(s, def, p, all);
+            if (all)
+            {
+                bool soaks = GUILayout.Toggle(def.Soaks, " Soaks up water, floats");
+                if (soaks != def.Soaks) { def.Soaks = soaks; _libraryChanged = true; }
+            }
             GUILayout.EndVertical();
             GUILayout.BeginVertical(GUILayout.Width(225));
             GUILayout.Label("WET");
-            foreach (Prop p in new[] { Prop.WetRoughness, Prop.WetMetallic, Prop.WetSpecular, Prop.WetDarkening, Prop.WetOpacity }) MaterialSlider(s, p);
-            if (s.Soft) MaterialSlider(s, Prop.WetGravityMultiplier);
+            foreach (Prop p in new[] { Prop.WetRoughness, Prop.WetMetallic, Prop.WetSpecular, Prop.WetDarkening, Prop.WetOpacity }) MaterialSlider(s, def, p, all);
+            if (s.Soft) MaterialSlider(s, def, Prop.WetGravityMultiplier, all);
             GUILayout.EndVertical();
             GUILayout.EndHorizontal();
 
             _previewWet = GUILayout.Toggle(_previewWet, " Preview wet look on the avatar");
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Reset this texture", GUILayout.Height(26))) { s.ResetAll(); _materialsChanged = true; }
-            if (GUILayout.Button("Reset all", GUILayout.Height(26))) { foreach (var x in Avatar.Surfaces) x.ResetAll(); _materialsChanged = true; }
+            if (all)
+            {
+                if (s.OwnCount > 0 && GUILayout.Button("Let this part follow", GUILayout.Height(26))) { s.ClearOwn(); _materialsChanged = true; }
+                if (GUILayout.Button("Reset " + def.Name, GUILayout.Height(26))) { MaterialLibrary.Reset(def); _libraryChanged = true; }
+                if (!def.BuiltIn && GUILayout.Button("Delete " + def.Name, GUILayout.Height(26)))
+                {
+                    foreach (var x in Avatar.Surfaces) if (x.Material == def) x.SetType(def.BasedOn);
+                    MaterialLibrary.Remove(def);
+                    _libraryChanged = _materialsChanged = true;
+                }
+            }
+            else
+            {
+                GUI.enabled = s.OwnCount > 0;
+                if (GUILayout.Button("Save into " + def.Name, GUILayout.Height(26)))
+                {
+                    foreach (Prop p in Enum.GetValues(typeof(Prop))) MaterialLibrary.Set(def, p, s[p]);
+                    s.ClearOwn();
+                    _libraryChanged = _materialsChanged = true;
+                    _note = "Saved: everything made of " + def.Name + " now looks like this part.";
+                }
+                GUI.enabled = true;
+                if (GUILayout.Button("Reset this part", GUILayout.Height(26))) { s.ResetAll(); _materialsChanged = true; }
+                if (GUILayout.Button("Reset all parts", GUILayout.Height(26))) { foreach (var x in Avatar.Surfaces) x.ResetAll(); _materialsChanged = true; }
+            }
             GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("New material:", GUILayout.Width(95));
+            _newName = GUILayout.TextField(_newName, 24, GUILayout.Width(190));
+            if (GUILayout.Button("Save as new", GUILayout.Height(24)))
+            {
+                string name = MaterialLibrary.CleanName(_newName);
+                if (name.Length == 0) _note = "Type a name for the new material first.";
+                else if (MaterialLibrary.Find(name) != null) _note = "There already is a material called " + name + ".";
+                else
+                {
+                    MaterialLibrary.Add(name, def, p => s[p]);
+                    s.SetType(name); s.ClearOwn();
+                    _libraryChanged = _materialsChanged = true;
+                    _newName = ""; _scope = 0;
+                    _note = name + " is ready to be used on other parts.";
+                }
+            }
+            GUILayout.EndHorizontal();
+            int own = s.OwnCount, users = Avatar.Surfaces.Count(x => x.Material == s.Material);
+            GUILayout.Label(_note.Length > 0 ? _note : !all ? "* = this part differs from " + def.Name + "." : own > 0 ? "This part has " + own + " value(s) of its own (*), which " + def.Name + " does not change." : "Used by " + users + " part(s) here. Applies to all your avatars.");
         }
 
-        private void MaterialSlider(Surface s, Prop p)
+        private void MaterialSlider(Surface s, MaterialDef def, Prop p, bool all)
         {
+            float old = all ? def.Values[(int)p] : s[p];
             string label = p == Prop.WetGravityMultiplier ? "Gravity x" : p.ToString().Substring(3) + " ";
-            GUILayout.Label(label + s[p].ToString("0.00") + (s.IsOwn(p) ? " *" : ""));
-            float v = GUILayout.HorizontalSlider(s[p], 0, Surface.Max(p));
-            if (Mathf.Abs(v - s[p]) < 0.0005f) return;
-            s.Set(p, Mathf.Round(v * 100) / 100);
-            _materialsChanged = true;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label + old.ToString("0.00") + (s.IsOwn(p) ? " *" : ""), GUILayout.Width(112));
+            GUILayout.BeginVertical();
+            GUILayout.Space(9);
+            float v = GUILayout.HorizontalSlider(old, 0, Surface.Max(p));
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+            if (Mathf.Abs(v - old) < 0.0005f) return;
+            v = Mathf.Round(v * 100) / 100;
+            if (all) { MaterialLibrary.Set(def, p, v); _libraryChanged = true; }
+            else { s.Set(p, v); _materialsChanged = true; }
+            _note = "";
         }
+
+        private static readonly string[] RoleNames = { "not voice", "effort", "long strain", "pain", "falling", "relief", "silence" };
+
+        private void VoiceTab()
+        {
+            GUILayout.Label("Voice for the climber's effort sounds. Click one to hear it, click again for more.");
+            string pack = Plugin.VoicePack.Value;
+            if (GUILayout.Button((pack == "" ? "\u25BA  " : "") + "The game's own voice", GUILayout.Height(28))) Plugin.VoicePack.Value = "";
+            foreach (string v in Voices.Packs)
+                if (GUILayout.Button((pack == v ? "\u25BA  " : "") + v, GUILayout.Height(28))) { Plugin.VoicePack.Value = v; _previewSoon = true; }
+            if (_previewSoon && GUIUtility.hotControl == 0 && Event.current.type == EventType.Repaint) { _previewSoon = false; Voices.Preview(gameObject); }
+            if (pack != "") GUILayout.Label(Voices.Credit(pack));
+            Slider(Plugin.VoiceVolume, "Volume", 0.1f, 3);
+            Slider(Plugin.VoicePitch, "Pitch", 0.7f, 1.4f, 0.01f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Open voice folder", GUILayout.Height(26))) Application.OpenURL(new Uri(Voices.Folder).AbsoluteUri);
+            if (GUILayout.Button("Refresh", GUILayout.Height(26))) Voices.RefreshPacks();
+            GUILayout.EndHorizontal();
+            if (Voices.Problem != null) GUILayout.Label(Voices.Problem);
+            else if (Voices.Sounds.Count == 0 && Voices.OtherEngines().Any()) GUILayout.Label("This game plays its sound through " + Voices.OtherEngines().First() + ", which the mod cannot change.");
+            GUILayout.Space(4);
+            GUILayout.Label("Sounds the game played, newest first. If a grunt was not replaced, or something else was, click the button next to it until it is right:");
+            _voiceScroll = GUILayout.BeginScrollView(_voiceScroll, GUILayout.ExpandHeight(true));
+            foreach (var h in Voices.Sounds.Values.OrderByDescending(x => x.Last).Take(40).ToList())
+            {
+                GUILayout.BeginHorizontal();
+                var role = Voices.RoleOf(h);
+                GUILayout.Label((role != Role.NotVoice ? "\u25CF " : "") + h.Name + "  (" + h.Count + "x)", GUILayout.Width(310));
+                if (GUILayout.Button(RoleNames[(int)role])) Voices.SetRole(h, (Role)(((int)role + 1) % RoleNames.Length));
+                GUILayout.EndHorizontal();
+            }
+            if (Voices.Sounds.Count == 0) GUILayout.Label("None yet. Close this menu, climb a little, and come back.");
+            GUILayout.EndScrollView();
+        }
+
+        private bool _previewSoon;
 
         private void WaterTab()
         {

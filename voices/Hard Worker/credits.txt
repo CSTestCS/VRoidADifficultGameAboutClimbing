@@ -1,0 +1,5 @@
+Voice: PlumpDev (CC BY-SA 4.0)
+From "Female Gruntwork - 1".
+https://opengameart.org/content/female-gruntwork-1
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes: cut into single sounds, some left out, trimmed, loudness matched. The changed files are under the same licence.

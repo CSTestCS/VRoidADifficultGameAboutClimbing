@@ -78,7 +78,18 @@ namespace VRoidClimber
         // ---------------------------------------------------------------- see-through materials
 
         private static readonly string[] BlendShaders = { null, "Legacy Shaders/Transparent/Diffuse", "Mobile/Particles/Alpha Blended", "Unlit/Transparent", "Sprites/Default" };
-        private static readonly Dictionary<Shader, Shader> _blendFor = new Dictionary<Shader, Shader>();
+        /// <summary>
+        /// Water usually shows a bent and tinted picture of all solid things, taken before see-through things are drawn.
+        /// Parts drawn after that would keep their dry colour and place, so near water they are drawn as the last solid things.
+        /// </summary>
+        public const int EarlyQueue = 2450;
+        public const int EarlySteps = 45; // up to 2500 counts as solid
+
+        /// <summary>How the game's camera draws.</summary>
+        public static RenderingPath Path = RenderingPath.UsePlayerSettings;
+
+        private sealed class Way { public Shader Shader; public bool SkipDeferred; }
+        private static readonly Dictionary<string, Way> _blendFor = new Dictionary<string, Way>();
 
         private static bool Ambient(Material m) => m.shader.name == "Sprites/Default" || m.shader.name == "Unlit/Transparent";
 
@@ -86,28 +97,39 @@ namespace VRoidClimber
         /// Whether a game shipped the transparent version of its shader cannot be asked, only seen:
         /// draw one test pixel per candidate and use the first that really is see-through.
         /// </summary>
-        public static void MakeTransparent(Material m)
+        /// <returns>True when it may be drawn early.</returns>
+        public static bool MakeTransparent(Material m, bool early)
         {
-            if (!_blendFor.TryGetValue(m.shader, out var use))
+            var path = Path;
+            string key = m.shader.GetInstanceID() + (early ? " early " + path : "");
+            if (!_blendFor.TryGetValue(key, out var use))
             {
                 foreach (string name in BlendShaders)
                 {
                     var s = name == null ? m.shader : Find(name);
-                    if (s == null || !Blends(s)) continue;
-                    use = s;
-                    break;
+                    if (s == null) continue;
+                    if (Blends(s, early, path, false)) use = new Way { Shader = s };
+                    else if (early && path == RenderingPath.DeferredShading && Blends(s, early, path, true)) use = new Way { Shader = s, SkipDeferred = true };
+                    if (use != null) break;
                 }
-                _blendFor[m.shader] = use;
-                Plugin.Log.LogInfo("See-through shader: " + (use != null ? use.name : "none, opacity is not available in this game"));
+                _blendFor[key] = use;
+                Plugin.Log.LogInfo("See-through shader" + (early ? " near water (" + path + "): " : ": ") + (use != null ? use.Shader.name : early ? "none" : "none, opacity is not available in this game"));
             }
-            if (use == null) return;
-            m.shader = use;
+            if (use == null)
+            {
+                if (early) MakeTransparent(m, false);
+                return false;
+            }
+            m.shader = use.Shader;
             Blend(m, true);
+            m.SetShaderPassEnabled("Deferred", !use.SkipDeferred);
+            return early;
         }
 
         public static void MakeSolid(Material m, Shader solid)
         {
             m.shader = solid;
+            m.SetShaderPassEnabled("Deferred", true);
             Blend(m, false);
         }
 
@@ -122,7 +144,7 @@ namespace VRoidClimber
             foreach (string k in new[] { "_ALPHABLEND_ON", "_SURFACE_TYPE_TRANSPARENT" }) if (on) m.EnableKeyword(k); else m.DisableKeyword(k);
         }
 
-        private static bool Blends(Shader shader)
+        private static bool Blends(Shader shader, bool early, RenderingPath path, bool skipDeferred)
         {
             var spot = new Vector3(0, -9000, 0);
             var objects = new List<UnityEngine.Object>();
@@ -133,7 +155,8 @@ namespace VRoidClimber
                 Blend(m, true);
                 Apply(m, null, Color.white);
                 SetSurface(m, new Color(1, 1, 1, 0), 0, 0, 0);
-                m.renderQueue = 3000;
+                m.renderQueue = early ? EarlyQueue : 3000;
+                if (skipDeferred) m.SetShaderPassEnabled("Deferred", false);
                 var quad = GameObject.CreatePrimitive(PrimitiveType.Quad); objects.Add(quad);
                 UnityEngine.Object.Destroy(quad.GetComponent<Collider>());
                 quad.transform.position = spot;
@@ -142,8 +165,10 @@ namespace VRoidClimber
                 var go = new GameObject("VRoidClimber probe"); objects.Add(go);
                 var cam = go.AddComponent<Camera>();
                 cam.enabled = false;
+                if (path != RenderingPath.UsePlayerSettings) cam.renderingPath = path;
                 cam.transform.position = spot + Vector3.back * 0.5f;
-                cam.orthographic = true; cam.orthographicSize = 0.2f; cam.nearClipPlane = 0.1f; cam.farClipPlane = 1;
+                cam.fieldOfView = 40; // the deferred path does not support flat cameras
+                cam.nearClipPlane = 0.1f; cam.farClipPlane = 1;
                 cam.clearFlags = CameraClearFlags.SolidColor;
                 cam.targetTexture = rt;
 
