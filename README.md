@@ -51,6 +51,7 @@ Extract the new zip into the game folder and replace the files. Your avatars and
 - **Nothing changes:** check that `BepInEx/LogOutput.log` exists. If not, the zip was extracted to the wrong folder.
 - **The avatar replaces the wrong character:** F8 > *Wrong character? Try next*.
 - **The climber is not found or a limb is wrong:** `BepInEx/VRoidClimber-report.txt` lists what the mod saw. Bones can be corrected with `BoneOverrides` in the config file.
+- **Hair or cloth floats too high or too low:** stand in the water and open F8 > Water. A bright line shows where the mod believes the surface is; drag the slider below it until the line lies on the water. This is remembered.
 - **Hair or cloth keeps floating outside water:** open F8 > Water while it happens. It shows which object the mod takes for water; click *is not water, ignore it*.
 - **Water has no effect:** stand in it and click F8 > Water > *Search for water again*. If it still finds nothing, add the water object's name to `WaterNames` in `BepInEx/config/vroid.climber.cfg`. What was found is listed at the end of `BepInEx/VRoidClimber-report.txt`.
 

@@ -12,11 +12,11 @@ using UnityEngine.SceneManagement;
 
 namespace VRoidClimber
 {
-    [BepInPlugin("vroid.climber", "VRoid Climber", "1.1.2")]
+    [BepInPlugin("vroid.climber", "VRoid Climber", "1.1.3")]
     public sealed class Plugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
-        internal static ConfigEntry<string> Selected, DotColor, BoneOverrides, ClimberPath, WaterNames, NotWater;
+        internal static ConfigEntry<string> Selected, DotColor, BoneOverrides, ClimberPath, WaterNames, NotWater, WaterLines;
         internal static ConfigEntry<bool> Enabled, Dots, Reach, AnchorHips, WaterEffects;
         internal static ConfigEntry<float> DotSize, Scale, DryTime, FloatStrength, FloatBendLimit;
         internal static ConfigEntry<KeyCode> MenuKey;
@@ -42,6 +42,7 @@ namespace VRoidClimber
             FloatBendLimit = Config.Bind("Water", "FloatBendLimit", 180f, new ConfigDescription("How far each link of floating hair and cloth may bend away from its normal shape, in degrees. 180 = no limit. About 15 lets skirts and sleeves billow without turning inside out.", new AcceptableValueRange<float>(0, 180)));
             WaterNames = Config.Bind("Water", "WaterNames", "", "Extra object names to treat as water, separated by commas. The look of each texture is set in '<avatar> - materials.txt' next to the .vrm file.");
             NotWater = Config.Bind("Water", "NotWater", "", "Object names that are not water although they look like it, separated by commas. The button in F8 > Water adds them here.");
+            WaterLines = Config.Bind("Water", "WaterlineOffsets", "", "Corrections of the water level per water object, as a share of the climber's height, e.g. Lake=-0.25. Set with the slider in F8 > Water.");
             MenuKey = Config.Bind("Controls", "MenuKey", KeyCode.F8, "Opens the avatar menu.");
             ClimberPath = Config.Bind("Advanced", "ClimberPath", "", "Only treat the character whose path contains this text as the climber. See BepInEx/VRoidClimber-report.txt.");
             BoneOverrides = Config.Bind("Advanced", "BoneOverrides", "", "Fix wrongly detected bones, e.g. leftHand=Bone.012;head=Bone.005");
@@ -162,7 +163,7 @@ namespace VRoidClimber
         private void Scan(int skip)
         {
             var report = new StringBuilder();
-            report.AppendLine("VRoid Climber 1.1.2, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
+            report.AppendLine("VRoid Climber 1.1.3, Unity " + Application.unityVersion + ", scene '" + SceneManager.GetActiveScene().name + "'");
             var found = ClimberRig.FindAll(Avatar != null ? Avatar.Root.transform : null, Plugin.BoneOverrides.Value, report);
             if (Plugin.ClimberPath.Value != "") found = found.Where(r => r.Path.Contains(Plugin.ClimberPath.Value)).ToList();
             string text = _climberReport = report.ToString();
@@ -181,6 +182,7 @@ namespace VRoidClimber
         private void ScanWater()
         {
             _waterDirty = false;
+            _water.SetOffsets(Plugin.WaterLines.Value);
             var report = new StringBuilder();
             _water.Scan(Plugin.WaterNames.Value, Plugin.NotWater.Value, new[] { Rig.Armature, transform, Avatar != null ? Avatar.Root.transform : null }, report);
             Plugin.Log.LogInfo("Water areas in this level: " + _water.Count);
@@ -287,7 +289,7 @@ namespace VRoidClimber
             if (by != _wettedBy)
             {
                 // Kept in the log so that a wrong water area can be traced.
-                if (by != null) Plugin.Log.LogInfo("In water: " + ClimberRig.PathOf(by) + ", surface at " + _water.SurfaceOf(by).ToString("0.00") + ", hips at " + Avatar.Bones["hips"].position.y.ToString("0.00"));
+                if (by != null) Plugin.Log.LogInfo("In water: " + ClimberRig.PathOf(by) + ", surface at " + _water.SurfaceOf(by).ToString("0.00") + (_water.Nearest(out _, out _, out string from) ? " (from " + from + ")" : "") + ", hips at " + Avatar.Bones["hips"].position.y.ToString("0.00"));
                 else Plugin.Log.LogInfo("Out of the water.");
                 _wettedBy = by;
             }
@@ -368,7 +370,8 @@ namespace VRoidClimber
                     GUI.Box(new Rect((w - tw) / 2, 20, tw, style.CalcHeight(new GUIContent(_toast), tw) + 14), _toast, style);
                 }
             }
-            if (_menu && useGUILayout) GUI.Window(0x56524D, new Rect(_tab == 1 ? 12 : (w - WindowWidth) / 2, Mathf.Max(6, (h - WindowHeight) / 2), WindowWidth, WindowHeight), Window, "VRoid Climber");
+            if (_menu && _tab == 2) DrawWaterline(ui);
+            if (_menu && useGUILayout) GUI.Window(0x56524D, new Rect(_tab >= 1 ? 12 : (w - WindowWidth) / 2, Mathf.Max(6, (h - WindowHeight) / 2), WindowWidth, WindowHeight), Window, "VRoid Climber");
         }
 
         private static readonly string[] Tabs = { "Avatar", "Materials", "Water" };
@@ -383,6 +386,23 @@ namespace VRoidClimber
             else WaterTab();
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close (" + Plugin.MenuKey.Value + ")", GUILayout.Height(28))) CloseMenu();
+        }
+
+        /// <summary>Shows on screen where the mod believes the water ends.</summary>
+        private void DrawWaterline(float ui)
+        {
+            if (Event.current.type != EventType.Repaint || !Showing || !_water.Nearest(out _, out float level, out _)) return;
+            var cam = Camera.main;
+            if (cam == null && Camera.allCamerasCount > 0) cam = Camera.allCameras[0];
+            if (cam == null) return;
+            var at = Avatar.Bones["hips"].position;
+            var p = cam.WorldToScreenPoint(new Vector3(at.x, level, at.z));
+            if (p.z <= 0) return;
+            float y = (Screen.height - p.y) / ui;
+            var before = GUI.color;
+            GUI.color = new Color(1, 0.9f, 0.2f, 0.95f);
+            GUI.DrawTexture(new Rect(0, y - 1.5f, Screen.width / ui, 3), Texture2D.whiteTexture);
+            GUI.color = before;
         }
 
         private void AvatarTab()
@@ -477,6 +497,13 @@ namespace VRoidClimber
             if (GUILayout.Button("Soak now", GUILayout.Height(28))) SetWetness(1);
             if (GUILayout.Button("Dry now", GUILayout.Height(28))) SetWetness(0);
             GUILayout.EndHorizontal();
+            if (_water.Nearest(out string water, out _, out string from))
+            {
+                GUILayout.Label("Level taken from: " + from + "\nIf the bright line is not on the water, move it there:");
+                float old = _water.OffsetOf(water);
+                float shift = Mathf.Round(GUILayout.HorizontalSlider(old, -1, 1) * 100) / 100;
+                if (Mathf.Abs(shift - old) > 0.004f) { _water.SetOffset(water, shift); Plugin.WaterLines.Value = _water.Offsets; }
+            }
             if (_wettedBy != null && GUILayout.Button("'" + _wettedBy.name + "' is not water, ignore it", GUILayout.Height(28)))
             {
                 Plugin.NotWater.Value = (Plugin.NotWater.Value.Length > 0 ? Plugin.NotWater.Value + ", " : "") + _wettedBy.name;

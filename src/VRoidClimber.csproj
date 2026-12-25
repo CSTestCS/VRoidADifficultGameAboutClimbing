@@ -3,7 +3,7 @@
     <TargetFramework>net46</TargetFramework>
     <AssemblyName>VRoidClimber</AssemblyName>
     <RootNamespace>VRoidClimber</RootNamespace>
-    <Version>1.1.2</Version>
+    <Version>1.1.3</Version>
     <LangVersion>9</LangVersion>
     <Optimize>true</Optimize>
     <DebugType>none</DebugType>
